@@ -151,7 +151,7 @@ $("xlsx").onclick=async()=>{
 
   // --- PO details (boxed) ---
   const st=parseFloat(String(info["Stated Total (MYR)"]||"").replace(/,/g,""));
-  const top=[["Order No.",info["Order No."]],["PR No.",info["PR No."]],["Date",info["Date"]],["Subject",info["Subject"]],["Stated Total (MYR)",isNaN(st)?"":st]];
+  const top=[["Supplier",info["Supplier"]],["Order No.",info["Order No."]],["PR No.",info["PR No."]],["Date",info["Date"]],["Subject",info["Subject"]],["Stated Total (MYR)",isNaN(st)?"":st]];
   top.forEach((t,i)=>{
     const r=i+1;
     ws.mergeCells(r,1,r,2); ws.mergeCells(r,3,r,NC);
@@ -159,6 +159,7 @@ $("xlsx").onclick=async()=>{
     const v=ws.getCell(r,3); v.value=t[1]; v.font=font; v.alignment={horizontal:"left",vertical:"middle",wrapText:true};
     if(typeof t[1]==="number") v.numFmt="#,##0.00";
     boxRange(r);
+    const len=String(t[1]??"").length; if(len>40) ws.getRow(r).height=14*Math.ceil(len/40);   // merged cells do not auto-fit
   });
 
   // --- Items table (boxed) ---
@@ -213,7 +214,9 @@ async function readPdfData(buf,name){
     const pdf = await pdfjsLib.getDocument({data:buf}).promise;
     const lines=[];
     for(let p=1;p<=pdf.numPages;p++){
-      const tc = await (await pdf.getPage(p)).getTextContent();
+      const pg = await pdf.getPage(p);
+      const W = pg.getViewport({scale:1}).width;
+      const tc = await pg.getTextContent();
       const buckets=[];
       tc.items.forEach(t=>{
         if(!t.str.trim()) return;
@@ -224,7 +227,9 @@ async function readPdfData(buf,name){
       });
       buckets.sort((a,b)=>b.y-a.y).forEach(b=>{
         b.parts.sort((a,c)=>a.x-c.x);
-        lines.push({text:b.parts.map(p=>p.s).join(" ").replace(/\s+/g," ").trim(),y:b.y,page:p});
+        lines.push({text:b.parts.map(p=>p.s).join(" ").replace(/\s+/g," ").trim(),
+                    left:b.parts.filter(q=>q.x<W*0.5).map(q=>q.s).join(" ").replace(/\s+/g," ").trim(),   // left-hand column only
+                    y:b.y,page:p});
       });
     }
     parseLines(lines);
@@ -258,8 +263,17 @@ function parseLines(lines){
   set("Payment Term",g(/Payment Term\s*:?\s*([^\n]+)/i));
   set("Project No / Contract No",g(/Project No[^:\n]*:?\s*([^\n]+)/i));
   set("Incoterms",g(/Incoterms\s*:?\s*([^\n]+)/i));
-  const sup=g(/Supplier Address\s*:?\s*\n?\s*([^\n]+)/i);
-  if(sup&&!/Attention/i.test(sup)) set("Supplier",sup.replace(/\s*(Order No|Date).*$/i,""));
+  // Supplier = everything in the left column under "Supplier Address :" (name + address lines)
+  const si=lines.findIndex(l=>/^Supplier Address/i.test(l.left));
+  if(si>=0){
+    const parts=[]; const first=lines[si].left.replace(/^Supplier Address\s*:?\s*/i,"").trim(); if(first) parts.push(first);
+    for(let k=si+1;k<lines.length&&k<si+12;k++){
+      const t=lines[k].left; if(!t) continue;
+      if(/^(Attention|Tel\b|Fax\b|Supplier ID)/i.test(t)) break;
+      parts.push(t);
+    }
+    set("Supplier",parts.join(", "));
+  }
   set("Stated Total (MYR)",g(/Total\s*:\s*MYR\s*([\d,]+\.\d{2})/i).replace(/,/g,""));
   info=ni; items=out; renderInfo(); renderRows();
   setStatus(`Read ${out.length} lines. Please check the header fields and rows, then download.`);
